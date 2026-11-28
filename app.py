@@ -1,0 +1,727 @@
+import base64
+from datetime import date, datetime
+from pathlib import Path
+import pandas as pd
+import requests
+import streamlit as st
+import streamlit.components.v1 as components
+
+st.set_page_config(
+    page_title="ジム記録",
+    page_icon="🏋️",
+    layout="centered",
+)
+
+st.markdown(
+    """
+    <style>
+        html, body, [data-testid="stAppViewContainer"] {
+            overflow-x: hidden !important;
+            max-width: 100vw !important;
+        }
+        .block-container {
+            padding-top: 0.4rem !important;
+            padding-left: 0.45rem !important;
+            padding-right: 0.45rem !important;
+            padding-bottom: 2rem !important;
+            max-width: 460px !important;
+        }
+        header[data-testid="stHeader"] {
+            height: 2.0rem !important;
+            background: transparent !important;
+        }
+        div[data-testid="stHorizontalBlock"] {
+            display: flex !important;
+            flex-direction: row !important;
+            flex-wrap: nowrap !important;
+            gap: 0.28rem !important;
+            width: 100% !important;
+        }
+        div[data-testid="stColumn"],
+        div[data-testid="column"] {
+            flex: 1 1 0% !important;
+            width: auto !important;
+            min-width: 0 !important;
+            max-width: none !important;
+        }
+        div[data-testid="stHorizontalBlock"]:has(> div[data-testid="stColumn"]:nth-child(2)):not(:has(> div[data-testid="stColumn"]:nth-child(3))) > div[data-testid="stColumn"]:first-child,
+        div[data-testid="stHorizontalBlock"]:has(> div[data-testid="column"]:nth-child(2)):not(:has(> div[data-testid="column"]:nth-child(3))) > div[data-testid="column"]:first-child {
+            flex: 4 1 0% !important;
+        }
+        div.stButton > button {
+            width: 100% !important;
+            min-width: 0 !important;
+            padding: 3px 1px !important;
+            border-radius: 10px !important;
+        }
+        div.stButton > button[kind="primary"] {
+            height: 2.9rem !important;
+            font-size: 1.0rem !important;
+            font-weight: 700 !important;
+        }
+        .big-step-btn div.stButton > button {
+            height: 2.7rem !important;
+            font-size: 1.05rem !important;
+            font-weight: 800 !important;
+            border: 1.5px solid #94a3b8 !important;
+            background-color: #f8fafc !important;
+            color: #0f172a !important;
+        }
+        .val-box {
+            height: 2.7rem;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background: #f1f5f9;
+            border-radius: 8px;
+            font-size: 1.15rem;
+            font-weight: 800;
+            color: #0f172a;
+            border: 1px solid #cbd5e1;
+        }
+        div[data-testid="stAlert"] {
+            padding: 0.4rem 0.6rem !important;
+            margin-top: 0.25rem !important;
+            margin-bottom: 0.25rem !important;
+        }
+        div[data-testid="stAlert"] p {
+            font-size: 0.8rem !important;
+            margin: 0 !important;
+        }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
+DATA_FILE = Path("workout_log.csv")
+
+
+def svg_to_data_uri(svg: str) -> str:
+    b64 = base64.b64encode(svg.strip().encode("utf-8")).decode("ascii")
+    return f"data:image/svg+xml;base64,{b64}"
+
+
+MACHINE_ICONS = {
+    "ショルダープレス": svg_to_data_uri("""
+        <svg viewBox="0 0 64 48" xmlns="http://www.w3.org/2000/svg">
+          <path d="M16 42 L21 24 L35 24" stroke="#334155" stroke-width="4" fill="none" stroke-linecap="round"/>
+          <circle cx="29" cy="14" r="5" fill="#0284c7"/>
+          <path d="M29 19 L29 31 M29 21 L46 10" stroke="#0284c7" stroke-width="4" stroke-linecap="round"/>
+          <rect x="42" y="5" width="11" height="5" rx="2" transform="rotate(-32 42 5)" fill="#e11d48"/>
+        </svg>
+    """),
+    "チェストプレス": svg_to_data_uri("""
+        <svg viewBox="0 0 64 48" xmlns="http://www.w3.org/2000/svg">
+          <path d="M12 40 L19 22 L35 22" stroke="#334155" stroke-width="4" fill="none" stroke-linecap="round"/>
+          <circle cx="27" cy="14" r="5" fill="#0284c7"/>
+          <path d="M27 19 L27 31 M27 23 L48 23" stroke="#0284c7" stroke-width="4" stroke-linecap="round"/>
+          <rect x="47" y="14" width="5" height="18" rx="2" fill="#e11d48"/>
+        </svg>
+    """),
+    "ラットプルダウン": svg_to_data_uri("""
+        <svg viewBox="0 0 64 48" xmlns="http://www.w3.org/2000/svg">
+          <line x1="18" y1="6" x2="50" y2="6" stroke="#334155" stroke-width="4" stroke-linecap="round"/>
+          <line x1="45" y1="6" x2="45" y2="42" stroke="#64748b" stroke-width="3"/>
+          <rect x="41" y="20" width="8" height="12" rx="2" fill="#e11d48"/>
+          <circle cx="27" cy="16" r="5" fill="#0284c7"/>
+          <path d="M27 21 L27 36 M16 12 L27 22 L38 12" stroke="#0284c7" stroke-width="3.5" fill="none" stroke-linecap="round"/>
+        </svg>
+    """),
+    "バイセプスカール": svg_to_data_uri("""
+        <svg viewBox="0 0 64 48" xmlns="http://www.w3.org/2000/svg">
+          <circle cx="25" cy="11" r="5" fill="#0284c7"/>
+          <path d="M25 16 L25 38 M25 20 L36 26 L33 17" stroke="#0284c7" stroke-width="3.8" fill="none" stroke-linecap="round"/>
+          <circle cx="34" cy="15" r="5" fill="#e11d48"/>
+        </svg>
+    """),
+    "ディップス": svg_to_data_uri("""
+        <svg viewBox="0 0 64 48" xmlns="http://www.w3.org/2000/svg">
+          <line x1="16" y1="24" x2="48" y2="24" stroke="#e11d48" stroke-width="4" stroke-linecap="round"/>
+          <circle cx="32" cy="12" r="5" fill="#0284c7"/>
+          <path d="M32 17 L32 39 M24 24 L32 19 L40 24" stroke="#0284c7" stroke-width="3.8" fill="none" stroke-linecap="round"/>
+        </svg>
+    """),
+    "レッグプレス": svg_to_data_uri("""
+        <svg viewBox="0 0 64 48" xmlns="http://www.w3.org/2000/svg">
+          <path d="M10 24 L23 36 L36 36" stroke="#334155" stroke-width="4" fill="none" stroke-linecap="round"/>
+          <circle cx="21" cy="22" r="4.8" fill="#0284c7"/>
+          <path d="M23 27 L34 34 L45 26" stroke="#0284c7" stroke-width="3.8" fill="none" stroke-linecap="round"/>
+          <line x1="48" y1="16" x2="43" y2="36" stroke="#e11d48" stroke-width="5" stroke-linecap="round"/>
+        </svg>
+    """),
+    "アブベンチ": svg_to_data_uri("""
+        <svg viewBox="0 0 64 48" xmlns="http://www.w3.org/2000/svg">
+          <path d="M12 38 L34 28 L50 28" stroke="#334155" stroke-width="4" fill="none" stroke-linecap="round"/>
+          <path d="M23 29 L37 18" stroke="#0284c7" stroke-width="4" stroke-linecap="round"/>
+          <circle cx="40" cy="15" r="4.8" fill="#e11d48"/>
+        </svg>
+    """),
+    "トレッドミル": svg_to_data_uri("""
+        <svg viewBox="0 0 64 48" xmlns="http://www.w3.org/2000/svg">
+          <line x1="10" y1="40" x2="54" y2="40" stroke="#334155" stroke-width="4.5" stroke-linecap="round"/>
+          <line x1="48" y1="40" x2="43" y2="13" stroke="#64748b" stroke-width="3.5" stroke-linecap="round"/>
+          <circle cx="28" cy="13" r="4.8" fill="#0284c7"/>
+          <path d="M28 18 L26 28 L19 37 M26 28 L34 36" stroke="#0284c7" stroke-width="3.8" fill="none" stroke-linecap="round"/>
+        </svg>
+    """),
+    "バイク": svg_to_data_uri("""
+        <svg viewBox="0 0 64 48" xmlns="http://www.w3.org/2000/svg">
+          <circle cx="19" cy="34" r="8" stroke="#334155" stroke-width="3.5" fill="none"/>
+          <circle cx="45" cy="34" r="8" stroke="#334155" stroke-width="3.5" fill="none"/>
+          <path d="M19 34 L30 22 L45 34 M30 22 L39 15" stroke="#0284c7" stroke-width="3.8" fill="none" stroke-linecap="round"/>
+          <circle cx="32" cy="11" r="4.5" fill="#e11d48"/>
+        </svg>
+    """),
+    "アダクション": svg_to_data_uri("""
+        <svg viewBox="0 0 64 48" xmlns="http://www.w3.org/2000/svg">
+          <rect x="23" y="8" width="18" height="16" rx="4" fill="#0284c7"/>
+          <path d="M12 40 L29 24 L29 41 M52 40 L35 24 L35 41" stroke="#e11d48" stroke-width="4" fill="none" stroke-linecap="round"/>
+        </svg>
+    """),
+    "アブダクション": svg_to_data_uri("""
+        <svg viewBox="0 0 64 48" xmlns="http://www.w3.org/2000/svg">
+          <rect x="23" y="8" width="18" height="16" rx="4" fill="#0284c7"/>
+          <path d="M29 24 L12 39 M35 24 L52 39" stroke="#0d9488" stroke-width="4" fill="none" stroke-linecap="round"/>
+          <rect x="8" y="36" width="7" height="6" rx="1.5" fill="#e11d48"/>
+          <rect x="49" y="36" width="7" height="6" rx="1.5" fill="#e11d48"/>
+        </svg>
+    """),
+}
+
+MACHINES = [
+    {"name": "ショルダープレス", "short": "ショルダー", "type": "weight"},
+    {"name": "チェストプレス", "short": "チェスト", "type": "weight"},
+    {"name": "ラットプルダウン", "short": "ラットプル", "type": "weight"},
+    {"name": "バイセプスカール", "short": "バイセプス", "type": "weight"},
+    {"name": "ディップス", "short": "ディップス", "type": "weight"},
+    {"name": "レッグプレス", "short": "レッグプレス", "type": "weight"},
+    {"name": "アブベンチ", "short": "アブベンチ", "type": "reps_only"},
+    {"name": "トレッドミル", "short": "トレッドミル", "type": "cardio"},
+    {"name": "バイク", "short": "バイク", "type": "cardio"},
+    {"name": "アダクション", "short": "アダクション", "type": "weight"},
+    {"name": "アブダクション", "short": "アブダクション", "type": "weight"},
+]
+MACHINE_NAMES = [m["name"] for m in MACHINES]
+MACHINE_SHORT_MAP = {m["name"]: m["short"] for m in MACHINES}
+MACHINE_TYPE_MAP = {m["name"]: m["type"] for m in MACHINES}
+
+COLUMNS = [
+    "id",
+    "date",
+    "timestamp",
+    "machine",
+    "weight_kg",
+    "reps",
+    "distance_km",
+    "max_speed_kmh",
+]
+
+
+def is_github_enabled() -> bool:
+    try:
+        return all(k in st.secrets for k in ["GITHUB_TOKEN", "GITHUB_REPO"])
+    except Exception:
+        return False
+
+
+def normalize_df(df: pd.DataFrame) -> pd.DataFrame:
+    for col in COLUMNS:
+        if col not in df.columns:
+            df[col] = None
+    for col in ["weight_kg", "reps", "distance_km", "max_speed_kmh"]:
+        df[col] = pd.to_numeric(df[col], errors="coerce")
+    return df[COLUMNS]
+
+
+def load_data() -> pd.DataFrame:
+    # Streamlit Cloud上でSecretsが設定されている場合はGitHubから最新CSVを取得
+    if is_github_enabled():
+        if "cached_df" in st.session_state:
+            return st.session_state["cached_df"]
+
+        token = st.secrets["GITHUB_TOKEN"]
+        repo = st.secrets["GITHUB_REPO"]
+        branch = st.secrets.get("GITHUB_BRANCH", "main")
+        url = f"https://api.github.com/repos/{repo}/contents/workout_log.csv?ref={branch}"
+        headers = {
+            "Authorization": f"token {token}",
+            "Accept": "application/vnd.github.v3+json",
+        }
+        res = requests.get(url, headers=headers, timeout=10)
+        if res.status_code == 200:
+            payload = res.json()
+            st.session_state["github_sha"] = payload["sha"]
+            content = base64.b64decode(payload["content"]).decode("utf-8-sig")
+            from io import StringIO
+            df = pd.read_csv(StringIO(content), dtype={"id": str, "date": str, "machine": str})
+            df = normalize_df(df)
+            st.session_state["cached_df"] = df
+            return df
+        else:
+            df = pd.DataFrame(columns=COLUMNS)
+            st.session_state["cached_df"] = df
+            return df
+
+    # Macローカル動作時はローカルCSVを使用
+    if not DATA_FILE.exists():
+        df = pd.DataFrame(columns=COLUMNS)
+        df.to_csv(DATA_FILE, index=False, encoding="utf-8-sig")
+        return df
+
+    df = pd.read_csv(DATA_FILE, dtype={"id": str, "date": str, "machine": str})
+    return normalize_df(df)
+
+
+def save_data(df: pd.DataFrame) -> None:
+    df = normalize_df(df)
+    if is_github_enabled():
+        st.session_state["cached_df"] = df
+        token = st.secrets["GITHUB_TOKEN"]
+        repo = st.secrets["GITHUB_REPO"]
+        branch = st.secrets.get("GITHUB_BRANCH", "main")
+        url = f"https://api.github.com/repos/{repo}/contents/workout_log.csv"
+        headers = {
+            "Authorization": f"token {token}",
+            "Accept": "application/vnd.github.v3+json",
+        }
+        csv_text = df.to_csv(index=False, encoding="utf-8-sig")
+        b64_content = base64.b64encode(csv_text.encode("utf-8-sig")).decode("ascii")
+        body = {
+            "message": f"Update workout log ({datetime.now().strftime('%Y-%m-%d %H:%M')})",
+            "content": b64_content,
+            "branch": branch,
+        }
+        if "github_sha" in st.session_state:
+            body["sha"] = st.session_state["github_sha"]
+
+        res = requests.put(url, headers=headers, json=body, timeout=10)
+        if res.status_code in (200, 201):
+            st.session_state["github_sha"] = res.json()["content"]["sha"]
+        else:
+            st.error(f"GitHub保存エラー: {res.status_code}")
+    else:
+        df.to_csv(DATA_FILE, index=False, encoding="utf-8-sig")
+
+
+def get_personal_best(df: pd.DataFrame, machine: str) -> dict:
+    m_type = MACHINE_TYPE_MAP[machine]
+    sub = df[df["machine"] == machine].copy()
+
+    if m_type == "weight":
+        default = {"weight": 20, "reps": 10, "label": "最高なし（初期: 20kg × 10回）"}
+        valid = sub.dropna(subset=["weight_kg"])
+        if valid.empty:
+            return default
+        valid["reps_num"] = valid["reps"].fillna(0)
+        best_row = valid.sort_values(
+            by=["weight_kg", "reps_num"], ascending=[False, False]
+        ).iloc[0]
+        w = int(round(best_row["weight_kg"] / 5.0) * 5)
+        r = int(best_row["reps_num"]) if best_row["reps_num"] > 0 else 10
+        return {
+            "weight": max(0, w),
+            "reps": max(1, r),
+            "label": f"過去最高: {w}kg × {r}回（{best_row['date']}）",
+        }
+
+    elif m_type == "reps_only":
+        default = {"reps": 15, "label": "最高なし（初期: 15回）"}
+        valid = sub.dropna(subset=["reps"])
+        if valid.empty:
+            return default
+        best_reps = int(valid["reps"].max())
+        return {
+            "reps": max(1, best_reps),
+            "label": f"過去最高: {best_reps}回",
+        }
+
+    else:
+        default = {
+            "distance": 2.0,
+            "speed": 8.0,
+            "label": "最高なし（初期: 2.0km / 8.0km/h）",
+        }
+        dist_series = sub["distance_km"].dropna()
+        speed_series = sub["max_speed_kmh"].dropna()
+        if dist_series.empty and speed_series.empty:
+            return default
+
+        best_dist = round(float(dist_series.max()), 2) if not dist_series.empty else 2.0
+        best_speed = round(float(speed_series.max()), 1) if not speed_series.empty else 8.0
+        return {
+            "distance": best_dist,
+            "speed": best_speed,
+            "label": f"最高距離: {best_dist:.2f}km ／ 最高速度: {best_speed:.1f}km/h",
+        }
+
+
+if "selected_machine" not in st.session_state:
+    st.session_state["selected_machine"] = MACHINE_NAMES[0]
+
+df = load_data()
+
+tab_record, tab_history = st.tabs(["📝 記録入力", "📈 履歴・推移"])
+
+with tab_record:
+    selected_date = st.date_input("記録日", value=date.today(), label_visibility="collapsed")
+    date_str = selected_date.isoformat()
+
+    for i in range(0, len(MACHINE_NAMES), 4):
+        cols = st.columns(4)
+        for j in range(4):
+            idx = i + j
+            if idx >= len(MACHINE_NAMES):
+                break
+            m_name = MACHINE_NAMES[idx]
+            m_short = MACHINE_SHORT_MAP[m_name]
+            is_selected = st.session_state["selected_machine"] == m_name
+            label = f"●{m_short}" if is_selected else m_short
+
+            with cols[j]:
+                if st.button(
+                    label,
+                    key=f"btn_m_{m_name}",
+                    use_container_width=True,
+                ):
+                    st.session_state["selected_machine"] = m_name
+                    st.rerun()
+
+    icon_js_map = {MACHINE_SHORT_MAP[k]: v for k, v in MACHINE_ICONS.items()}
+    selected_short = MACHINE_SHORT_MAP[st.session_state["selected_machine"]]
+
+    components.html(
+        f"""
+        <script>
+        (function() {{
+            const icons = {icon_js_map};
+            const selectedShort = "{selected_short}";
+            const doc = window.parent.document;
+
+            function enforceMobileGridAndIcons() {{
+                const blocks = doc.querySelectorAll('div[data-testid="stHorizontalBlock"]');
+                blocks.forEach(block => {{
+                    const children = Array.from(block.children);
+                    if (children.length === 4) {{
+                        block.style.setProperty('display', 'grid', 'important');
+                        block.style.setProperty('grid-template-columns', 'repeat(4, minmax(0, 1fr))', 'important');
+                        block.style.setProperty('gap', '5px', 'important');
+                        block.style.setProperty('width', '100%', 'important');
+                        children.forEach(col => {{
+                            col.style.setProperty('width', '100%', 'important');
+                            col.style.setProperty('min-width', '0', 'important');
+                            col.style.setProperty('max-width', '100%', 'important');
+                            col.style.setProperty('flex', 'none', 'important');
+                        }});
+                    }} else if (children.length === 3) {{
+                        block.style.setProperty('display', 'grid', 'important');
+                        block.style.setProperty('grid-template-columns', '1fr 1.2fr 1fr', 'important');
+                        block.style.setProperty('gap', '6px', 'important');
+                        block.style.setProperty('width', '100%', 'important');
+                        children.forEach(col => {{
+                            col.style.setProperty('width', '100%', 'important');
+                            col.style.setProperty('min-width', '0', 'important');
+                            col.style.setProperty('flex', 'none', 'important');
+                        }});
+                    }} else if (children.length === 2) {{
+                        block.style.setProperty('display', 'grid', 'important');
+                        block.style.setProperty('grid-template-columns', '4fr 1fr', 'important');
+                        block.style.setProperty('gap', '6px', 'important');
+                        block.style.setProperty('align-items', 'center', 'important');
+                        children.forEach(col => {{
+                            col.style.setProperty('width', '100%', 'important');
+                            col.style.setProperty('min-width', '0', 'important');
+                            col.style.setProperty('flex', 'none', 'important');
+                        }});
+                    }}
+                }});
+
+                const buttons = doc.querySelectorAll('div.stButton > button');
+                buttons.forEach(btn => {{
+                    const rawText = btn.innerText.replace('●', '').trim();
+                    if (icons[rawText]) {{
+                        btn.style.setProperty('display', 'flex', 'important');
+                        btn.style.setProperty('flex-direction', 'column', 'important');
+                        btn.style.setProperty('align-items', 'center', 'important');
+                        btn.style.setProperty('justify-content', 'center', 'important');
+                        btn.style.setProperty('width', '100%', 'important');
+                        btn.style.setProperty('height', '86px', 'important');
+                        btn.style.setProperty('min-height', '86px', 'important');
+                        btn.style.setProperty('max-height', '86px', 'important');
+                        btn.style.setProperty('padding', '4px 2px', 'important');
+                        btn.style.setProperty('border-radius', '10px', 'important');
+                        btn.style.setProperty('box-sizing', 'border-box', 'important');
+
+                        if (rawText === selectedShort) {{
+                            btn.style.setProperty('border', '3px solid #0066cc', 'important');
+                            btn.style.setProperty('background-color', '#e6f2ff', 'important');
+                            btn.style.setProperty('color', '#004c99', 'important');
+                            btn.style.setProperty('font-weight', '800', 'important');
+                        }} else {{
+                            btn.style.setProperty('border', '1.5px solid #cbd5e1', 'important');
+                            btn.style.setProperty('background-color', '#ffffff', 'important');
+                            btn.style.setProperty('color', '#1e293b', 'important');
+                            btn.style.setProperty('font-weight', '600', 'important');
+                        }}
+
+                        if (!btn.querySelector('img.m-icon')) {{
+                            const img = doc.createElement('img');
+                            img.src = icons[rawText];
+                            img.className = 'm-icon';
+                            img.style.width = '48px';
+                            img.style.height = '38px';
+                            img.style.marginBottom = '4px';
+                            img.style.objectFit = 'contain';
+                            btn.innerHTML = '';
+                            btn.appendChild(img);
+
+                            const span = doc.createElement('span');
+                            span.innerText = rawText;
+                            span.style.fontSize = '0.66rem';
+                            span.style.lineHeight = '1.1';
+                            span.style.whiteSpace = 'nowrap';
+                            btn.appendChild(span);
+                        }}
+                    }}
+                }});
+            }}
+
+            enforceMobileGridAndIcons();
+            setTimeout(enforceMobileGridAndIcons, 50);
+            setTimeout(enforceMobileGridAndIcons, 200);
+            setTimeout(enforceMobileGridAndIcons, 500);
+        }})();
+        </script>
+        """,
+        height=0,
+    )
+
+    selected_machine = st.session_state["selected_machine"]
+    m_type = MACHINE_TYPE_MAP[selected_machine]
+    pb = get_personal_best(df, selected_machine)
+
+    st.info(f"**{selected_machine}** ｜ 🏆 {pb['label']}")
+
+    state_key = f"{selected_machine}_{pb['label']}"
+    if st.session_state.get("last_pb_key") != state_key:
+        st.session_state["last_pb_key"] = state_key
+        if m_type == "weight":
+            st.session_state["val_weight"] = pb["weight"]
+            st.session_state["val_reps"] = pb["reps"]
+        elif m_type == "reps_only":
+            st.session_state["val_reps_only"] = pb["reps"]
+        else:
+            st.session_state["val_dist"] = pb["distance"]
+            st.session_state["val_speed"] = pb["speed"]
+
+    weight_val = None
+    reps_val = None
+    dist_val = None
+    speed_val = None
+
+    if m_type == "weight":
+        st.markdown('<div class="big-step-btn">', unsafe_allow_html=True)
+        cw1, cw2, cw3 = st.columns(3)
+        with cw1:
+            if st.button("− 5kg", key="w_minus", use_container_width=True):
+                st.session_state["val_weight"] = max(0, st.session_state["val_weight"] - 5)
+                st.rerun()
+        with cw2:
+            st.markdown(
+                f'<div class="val-box">{st.session_state["val_weight"]} kg</div>',
+                unsafe_allow_html=True,
+            )
+        with cw3:
+            if st.button("＋ 5kg", key="w_plus", use_container_width=True):
+                st.session_state["val_weight"] = min(250, st.session_state["val_weight"] + 5)
+                st.rerun()
+        st.markdown("</div>", unsafe_allow_html=True)
+
+        st.markdown('<div class="big-step-btn">', unsafe_allow_html=True)
+        cr1, cr2, cr3 = st.columns(3)
+        with cr1:
+            if st.button("− 1回", key="r_minus", use_container_width=True):
+                st.session_state["val_reps"] = max(1, st.session_state["val_reps"] - 1)
+                st.rerun()
+        with cr2:
+            st.markdown(
+                f'<div class="val-box">{st.session_state["val_reps"]} 回</div>',
+                unsafe_allow_html=True,
+            )
+        with cr3:
+            if st.button("＋ 1回", key="r_plus", use_container_width=True):
+                st.session_state["val_reps"] = min(200, st.session_state["val_reps"] + 1)
+                st.rerun()
+        st.markdown("</div>", unsafe_allow_html=True)
+
+        weight_val = st.session_state["val_weight"]
+        reps_val = st.session_state["val_reps"]
+
+    elif m_type == "reps_only":
+        st.markdown('<div class="big-step-btn">', unsafe_allow_html=True)
+        cr1, cr2, cr3 = st.columns(3)
+        with cr1:
+            if st.button("− 1回", key="ro_minus", use_container_width=True):
+                st.session_state["val_reps_only"] = max(1, st.session_state["val_reps_only"] - 1)
+                st.rerun()
+        with cr2:
+            st.markdown(
+                f'<div class="val-box">{st.session_state["val_reps_only"]} 回</div>',
+                unsafe_allow_html=True,
+            )
+        with cr3:
+            if st.button("＋ 1回", key="ro_plus", use_container_width=True):
+                st.session_state["val_reps_only"] = min(300, st.session_state["val_reps_only"] + 1)
+                st.rerun()
+        st.markdown("</div>", unsafe_allow_html=True)
+        reps_val = st.session_state["val_reps_only"]
+
+    else:
+        st.markdown('<div class="big-step-btn">', unsafe_allow_html=True)
+        cd1, cd2, cd3 = st.columns(3)
+        with cd1:
+            if st.button("− 0.1km", key="d_minus", use_container_width=True):
+                st.session_state["val_dist"] = round(max(0.0, st.session_state["val_dist"] - 0.1), 2)
+                st.rerun()
+        with cd2:
+            st.markdown(
+                f'<div class="val-box">{st.session_state["val_dist"]:.2f} km</div>',
+                unsafe_allow_html=True,
+            )
+        with cd3:
+            if st.button("＋ 0.1km", key="d_plus", use_container_width=True):
+                st.session_state["val_dist"] = round(min(100.0, st.session_state["val_dist"] + 0.1), 2)
+                st.rerun()
+        st.markdown("</div>", unsafe_allow_html=True)
+
+        st.markdown('<div class="big-step-btn">', unsafe_allow_html=True)
+        cs1, cs2, cs3 = st.columns(3)
+        with cs1:
+            if st.button("− 0.1km/h", key="s_minus", use_container_width=True):
+                st.session_state["val_speed"] = round(max(0.0, st.session_state["val_speed"] - 0.1), 1)
+                st.rerun()
+        with cs2:
+            st.markdown(
+                f'<div class="val-box">{st.session_state["val_speed"]:.1f} km/h</div>',
+                unsafe_allow_html=True,
+            )
+        with cs3:
+            if st.button("＋ 0.1km/h", key="s_plus", use_container_width=True):
+                st.session_state["val_speed"] = round(min(40.0, st.session_state["val_speed"] + 0.1), 1)
+                st.rerun()
+        st.markdown("</div>", unsafe_allow_html=True)
+
+        dist_val = st.session_state["val_dist"]
+        speed_val = st.session_state["val_speed"]
+
+    if st.button("この内容で記録する", type="primary", use_container_width=True):
+        now = datetime.now()
+        new_row = {
+            "id": now.strftime("%Y%m%d%H%M%S%f"),
+            "date": date_str,
+            "timestamp": now.strftime("%H:%M:%S"),
+            "machine": selected_machine,
+            "weight_kg": float(weight_val) if weight_val is not None else None,
+            "reps": int(reps_val) if reps_val is not None else None,
+            "distance_km": float(dist_val) if dist_val is not None else None,
+            "max_speed_kmh": float(speed_val) if speed_val is not None else None,
+        }
+        df = pd.concat([df, pd.DataFrame([new_row])[COLUMNS]], ignore_index=True)
+        save_data(df)
+        st.success(f"✅ {selected_machine} を記録しました！")
+        st.rerun()
+
+    st.divider()
+    st.markdown(f"**📋 {date_str} の記録**")
+
+    day_df = df[df["date"] == date_str].copy()
+    if day_df.empty:
+        st.caption("この日の記録はまだありません。")
+    else:
+        for idx, row in day_df.iloc[::-1].iterrows():
+            m_name = row["machine"]
+            m_t = MACHINE_TYPE_MAP.get(m_name, "weight")
+            if m_t == "weight":
+                w_disp = int(row["weight_kg"]) if pd.notna(row["weight_kg"]) else 0
+                r_disp = int(row["reps"]) if pd.notna(row["reps"]) else 0
+                detail = f"**{w_disp}kg** × **{r_disp}回**"
+            elif m_t == "reps_only":
+                r_disp = int(row["reps"]) if pd.notna(row["reps"]) else 0
+                detail = f"**{r_disp}回**"
+            else:
+                d_txt = f"{row['distance_km']:.2f}km" if pd.notna(row["distance_km"]) else "-"
+                s_txt = f"最高 {row['max_speed_kmh']:.1f}km/h" if pd.notna(row["max_speed_kmh"]) else "-"
+                detail = f"**{d_txt}** ／ **{s_txt}**"
+
+            c1, c2 = st.columns(2)
+            with c1:
+                st.markdown(f"`{str(row['timestamp'])[:5]}` **{m_name}**：{detail}")
+            with c2:
+                if st.button("削除", key=f"del_{row['id']}", use_container_width=True):
+                    df = df[df["id"] != row["id"]]
+                    save_data(df)
+                    st.rerun()
+
+with tab_history:
+    if df.empty:
+        st.info("まだ記録データがありません。「記録入力」タブから追加してください。")
+    else:
+        view_machine = st.selectbox(
+            "推移を確認する機器",
+            options=MACHINE_NAMES,
+            key="history_machine",
+        )
+        v_type = MACHINE_TYPE_MAP[view_machine]
+        v_df = df[df["machine"] == view_machine].copy()
+
+        if v_df.empty:
+            st.caption("この機器の記録はまだありません。")
+        else:
+            if v_type == "weight":
+                daily = (
+                    v_df.groupby("date", as_index=False)["weight_kg"]
+                    .max()
+                    .sort_values("date")
+                    .reset_index(drop=True)
+                )
+                daily["session"] = [f"{i+1}回({d[5:]})" for i, d in enumerate(daily["date"])]
+                st.caption("最大荷重（kg）の推移（記録日ベース連続表示）")
+                st.line_chart(daily.set_index("session")["weight_kg"], height=210)
+            elif v_type == "reps_only":
+                daily = (
+                    v_df.groupby("date", as_index=False)["reps"]
+                    .max()
+                    .sort_values("date")
+                    .reset_index(drop=True)
+                )
+                daily["session"] = [f"{i+1}回({d[5:]})" for i, d in enumerate(daily["date"])]
+                st.caption("最大回数（回）の推移（記録日ベース連続表示）")
+                st.line_chart(daily.set_index("session")["reps"], height=210)
+            else:
+                daily = (
+                    v_df.groupby("date", as_index=False)[["distance_km", "max_speed_kmh"]]
+                    .max()
+                    .sort_values("date")
+                    .reset_index(drop=True)
+                )
+                daily["session"] = [f"{i+1}回({d[5:]})" for i, d in enumerate(daily["date"])]
+                idx_df = daily.set_index("session")
+                st.caption("走行距離（km）の推移")
+                st.line_chart(idx_df["distance_km"], height=170)
+                st.caption("最高速度（km/h）の推移")
+                st.line_chart(idx_df["max_speed_kmh"], height=170)
+
+        st.divider()
+        st.markdown("**全履歴一覧（新しい順）**")
+        display_df = df.iloc[::-1][
+            ["date", "machine", "weight_kg", "reps", "distance_km", "max_speed_kmh"]
+        ].rename(
+            columns={
+                "date": "日付",
+                "machine": "機器",
+                "weight_kg": "荷重(kg)",
+                "reps": "回数",
+                "distance_km": "距離(km)",
+                "max_speed_kmh": "最高速度(km/h)",
+            }
+        )
+        st.dataframe(display_df, use_container_width=True, hide_index=True)
