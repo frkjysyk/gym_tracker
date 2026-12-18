@@ -202,6 +202,7 @@ MACHINES = [
     {"name": "アブダクション", "short": "アブダクション", "type": "weight"},
 ]
 MACHINE_NAMES = [m["name"] for m in MACHINES]
+MAINTENANCE_MACHINES = {"チェストプレス", "バイク"}  # メンテナンス中（2026-11-27時点）
 MACHINE_SHORT_MAP = {m["name"]: m["short"] for m in MACHINES}
 MACHINE_TYPE_MAP = {m["name"]: m["type"] for m in MACHINES}
 
@@ -355,6 +356,26 @@ def get_personal_best(df: pd.DataFrame, machine: str) -> dict:
         }
 
 
+def get_last_record(df, machine):
+    """前回の記録値を初期値として返す。無ければNone。"""
+    sub = df[df["machine"] == machine]
+    if sub.empty:
+        return None
+    row = sub.iloc[-1]
+    m_type = MACHINE_TYPE_MAP[machine]
+    if m_type == "weight" and pd.notna(row["weight_kg"]):
+        return {"weight": int(round(row["weight_kg"] / 5.0) * 5),
+                "reps": int(row["reps"]) if pd.notna(row["reps"]) else 10,
+                "label": f"前回: {int(row['weight_kg'])}kg × {int(row['reps']) if pd.notna(row['reps']) else '-'}回（{row['date']}）"}
+    if m_type == "reps_only" and pd.notna(row["reps"]):
+        return {"reps": int(row["reps"]), "label": f"前回: {int(row['reps'])}回（{row['date']}）"}
+    if m_type == "cardio" and (pd.notna(row["distance_km"]) or pd.notna(row["max_speed_kmh"])):
+        return {"distance": round(float(row["distance_km"]), 2) if pd.notna(row["distance_km"]) else 2.0,
+                "speed": round(float(row["max_speed_kmh"]), 1) if pd.notna(row["max_speed_kmh"]) else 8.0,
+                "label": f"前回: {row['date']}"}
+    return None
+
+
 if "selected_machine" not in st.session_state:
     st.session_state["selected_machine"] = MACHINE_NAMES[0]
 
@@ -363,8 +384,10 @@ df = load_data()
 tab_record, tab_history = st.tabs(["📝 記録入力", "📈 履歴・推移"])
 
 with tab_record:
-    selected_date = st.date_input("記録日", value=date.today(), label_visibility="collapsed")
+    with st.expander(f"📅 記録日: {date.today().isoformat()}（変更する場合のみ開く）"):
+        selected_date = st.date_input("記録日", value=date.today(), label_visibility="collapsed")
     date_str = selected_date.isoformat()
+    today_counts = df[df["date"] == date_str]["machine"].value_counts().to_dict()
 
     for i in range(0, len(MACHINE_NAMES), 4):
         cols = st.columns(4)
@@ -376,6 +399,10 @@ with tab_record:
             m_short = MACHINE_SHORT_MAP[m_name]
             is_selected = st.session_state["selected_machine"] == m_name
             label = f"●{m_short}" if is_selected else m_short
+            if today_counts.get(m_name):
+                label += f" ✓{today_counts[m_name]}"
+            if m_name in MAINTENANCE_MACHINES:
+                label += " 🔧"
 
             with cols[j]:
                 if st.button(
@@ -438,7 +465,8 @@ with tab_record:
                 const buttons = doc.querySelectorAll('div.stButton > button');
                 buttons.forEach(btn => {{
                     const rawText = btn.innerText.replace('●', '').trim();
-                    if (icons[rawText]) {{
+                    const iconKey = Object.keys(icons).find(k => rawText.startsWith(k));
+                    if (iconKey) {{
                         btn.style.setProperty('display', 'flex', 'important');
                         btn.style.setProperty('flex-direction', 'column', 'important');
                         btn.style.setProperty('align-items', 'center', 'important');
@@ -451,11 +479,16 @@ with tab_record:
                         btn.style.setProperty('border-radius', '10px', 'important');
                         btn.style.setProperty('box-sizing', 'border-box', 'important');
 
-                        if (rawText === selectedShort) {{
+                        if (iconKey === selectedShort) {{
                             btn.style.setProperty('border', '3px solid #0066cc', 'important');
                             btn.style.setProperty('background-color', '#e6f2ff', 'important');
                             btn.style.setProperty('color', '#004c99', 'important');
                             btn.style.setProperty('font-weight', '800', 'important');
+                        }} else if (rawText.includes('🔧')) {{
+                            btn.style.setProperty('border', '1.5px dashed #cbd5e1', 'important');
+                            btn.style.setProperty('background-color', '#f1f5f9', 'important');
+                            btn.style.setProperty('color', '#94a3b8', 'important');
+                            btn.style.setProperty('opacity', '0.55', 'important');
                         }} else {{
                             btn.style.setProperty('border', '1.5px solid #cbd5e1', 'important');
                             btn.style.setProperty('background-color', '#ffffff', 'important');
@@ -465,7 +498,7 @@ with tab_record:
 
                         if (!btn.querySelector('img.m-icon')) {{
                             const img = doc.createElement('img');
-                            img.src = icons[rawText];
+                            img.src = icons[iconKey];
                             img.className = 'm-icon';
                             img.style.width = '48px';
                             img.style.height = '38px';
@@ -499,19 +532,29 @@ with tab_record:
     m_type = MACHINE_TYPE_MAP[selected_machine]
     pb = get_personal_best(df, selected_machine)
 
-    st.info(f"**{selected_machine}** ｜ 🏆 {pb['label']}")
+    last_rec = get_last_record(df, selected_machine)
+    today_n = today_counts.get(selected_machine, 0)
+    info_parts = [f"**{selected_machine}**", f"🏆 {pb['label']}"]
+    if last_rec:
+        info_parts.append(last_rec["label"])
+    if today_n:
+        info_parts.append(f"今日{today_n}セット済み")
+    if selected_machine in MAINTENANCE_MACHINES:
+        info_parts.append("🔧 メンテナンス中")
+    st.info(" ｜ ".join(info_parts))
 
-    state_key = f"{selected_machine}_{pb['label']}"
+    init_src = last_rec if last_rec else pb
+    state_key = f"{selected_machine}_{init_src['label']}"
     if st.session_state.get("last_pb_key") != state_key:
         st.session_state["last_pb_key"] = state_key
         if m_type == "weight":
-            st.session_state["val_weight"] = pb["weight"]
-            st.session_state["val_reps"] = pb["reps"]
+            st.session_state["val_weight"] = init_src["weight"]
+            st.session_state["val_reps"] = init_src["reps"]
         elif m_type == "reps_only":
-            st.session_state["val_reps_only"] = pb["reps"]
+            st.session_state["val_reps_only"] = init_src["reps"]
         else:
-            st.session_state["val_dist"] = pb["distance"]
-            st.session_state["val_speed"] = pb["speed"]
+            st.session_state["val_dist"] = init_src["distance"]
+            st.session_state["val_speed"] = init_src["speed"]
 
     weight_val = None
     reps_val = None
@@ -553,6 +596,24 @@ with tab_record:
                 st.rerun()
         st.markdown("</div>", unsafe_allow_html=True)
 
+        b1, b2, b3, b4 = st.columns(4)
+        with b1:
+            if st.button("−10kg", key="w_minus10", use_container_width=True):
+                st.session_state["val_weight"] = max(0, st.session_state["val_weight"] - 10)
+                st.rerun()
+        with b2:
+            if st.button("＋10kg", key="w_plus10", use_container_width=True):
+                st.session_state["val_weight"] = min(250, st.session_state["val_weight"] + 10)
+                st.rerun()
+        with b3:
+            if st.button("−5回", key="r_minus5", use_container_width=True):
+                st.session_state["val_reps"] = max(1, st.session_state["val_reps"] - 5)
+                st.rerun()
+        with b4:
+            if st.button("＋5回", key="r_plus5", use_container_width=True):
+                st.session_state["val_reps"] = min(200, st.session_state["val_reps"] + 5)
+                st.rerun()
+
         weight_val = st.session_state["val_weight"]
         reps_val = st.session_state["val_reps"]
 
@@ -573,6 +634,15 @@ with tab_record:
                 st.session_state["val_reps_only"] = min(300, st.session_state["val_reps_only"] + 1)
                 st.rerun()
         st.markdown("</div>", unsafe_allow_html=True)
+        b1, b2 = st.columns(2)
+        with b1:
+            if st.button("−5回", key="ro_minus5", use_container_width=True):
+                st.session_state["val_reps_only"] = max(1, st.session_state["val_reps_only"] - 5)
+                st.rerun()
+        with b2:
+            if st.button("＋5回", key="ro_plus5", use_container_width=True):
+                st.session_state["val_reps_only"] = min(300, st.session_state["val_reps_only"] + 5)
+                st.rerun()
         reps_val = st.session_state["val_reps_only"]
 
     else:
@@ -610,6 +680,24 @@ with tab_record:
                 st.rerun()
         st.markdown("</div>", unsafe_allow_html=True)
 
+        b1, b2, b3, b4 = st.columns(4)
+        with b1:
+            if st.button("−0.5km", key="d_minus5", use_container_width=True):
+                st.session_state["val_dist"] = round(max(0.0, st.session_state["val_dist"] - 0.5), 2)
+                st.rerun()
+        with b2:
+            if st.button("＋0.5km", key="d_plus5", use_container_width=True):
+                st.session_state["val_dist"] = round(min(100.0, st.session_state["val_dist"] + 0.5), 2)
+                st.rerun()
+        with b3:
+            if st.button("−1km/h", key="s_minus1", use_container_width=True):
+                st.session_state["val_speed"] = round(max(0.0, st.session_state["val_speed"] - 1.0), 1)
+                st.rerun()
+        with b4:
+            if st.button("＋1km/h", key="s_plus1", use_container_width=True):
+                st.session_state["val_speed"] = round(min(40.0, st.session_state["val_speed"] + 1.0), 1)
+                st.rerun()
+
         dist_val = st.session_state["val_dist"]
         speed_val = st.session_state["val_speed"]
 
@@ -626,9 +714,45 @@ with tab_record:
             "max_speed_kmh": float(speed_val) if speed_val is not None else None,
         }
         df = pd.concat([df, pd.DataFrame([new_row])[COLUMNS]], ignore_index=True)
-        save_data(df)
-        st.success(f"✅ {selected_machine} を記録しました！")
+        with st.spinner("保存中..."):
+            save_data(df)
+        st.session_state["last_record_id"] = new_row["id"]
+        st.session_state["just_recorded"] = f"✅ {selected_machine} を記録しました！（今日{today_n + 1}セット目）"
         st.rerun()
+
+    if st.session_state.get("just_recorded"):
+        st.success(st.session_state.pop("just_recorded"))
+        u1, u2 = st.columns(2)
+        with u1:
+            if st.button("↩️ 直前の記録を取り消す", use_container_width=True):
+                df = df[df["id"] != st.session_state.get("last_record_id")]
+                with st.spinner("保存中..."):
+                    save_data(df)
+                st.session_state["last_record_id"] = None
+                st.rerun()
+        with u2:
+            st.caption("休憩タイマーは下から開始できます")
+
+    st.markdown("**⏱️ 休憩タイマー**")
+    t1, t2, t3 = st.columns(3)
+    for col, secs in [(t1, 60), (t2, 90), (t3, 120)]:
+        with col:
+            if st.button(f"{secs}秒", key=f"timer_{secs}", use_container_width=True):
+                st.session_state["timer_secs"] = secs
+                st.session_state["timer_start"] = datetime.now().timestamp()
+    if st.session_state.get("timer_start"):
+        elapsed = datetime.now().timestamp() - st.session_state["timer_start"]
+        remain = int(st.session_state["timer_secs"] - elapsed)
+        if remain > 0:
+            components.html(
+                f"<div style='text-align:center;font-size:2rem;font-weight:800' id='cd'>{remain}</div>"
+                f"<script>let r={remain};const el=document.getElementById('cd');"
+                "const iv=setInterval(()=>{r--;if(r<=0){el.textContent='⏰ 終了！';clearInterval(iv);"
+                "try{navigator.vibrate&&navigator.vibrate([200,100,200]);}catch(e){}}else{el.textContent=r;}},1000);</script>",
+                height=60,
+            )
+        else:
+            st.success("⏰ 休憩終了！次のセットへ")
 
     st.divider()
     st.markdown(f"**📋 {date_str} の記録**")
@@ -656,9 +780,15 @@ with tab_record:
             with c1:
                 st.markdown(f"`{str(row['timestamp'])[:5]}` **{m_name}**：{detail}")
             with c2:
-                if st.button("削除", key=f"del_{row['id']}", use_container_width=True):
-                    df = df[df["id"] != row["id"]]
-                    save_data(df)
+                if st.session_state.get("confirm_delete_id") == row["id"]:
+                    if st.button("⚠️ 本当に削除", key=f"del2_{row['id']}", use_container_width=True):
+                        df = df[df["id"] != row["id"]]
+                        with st.spinner("保存中..."):
+                            save_data(df)
+                        st.session_state["confirm_delete_id"] = None
+                        st.rerun()
+                elif st.button("削除", key=f"del_{row['id']}", use_container_width=True):
+                    st.session_state["confirm_delete_id"] = row["id"]
                     st.rerun()
 
 with tab_history:
@@ -668,6 +798,7 @@ with tab_history:
         view_machine = st.selectbox(
             "推移を確認する機器",
             options=MACHINE_NAMES,
+            index=MACHINE_NAMES.index(st.session_state["selected_machine"]),
             key="history_machine",
         )
         v_type = MACHINE_TYPE_MAP[view_machine]
@@ -686,6 +817,12 @@ with tab_history:
                 daily["session"] = [f"{i+1}回({d[5:]})" for i, d in enumerate(daily["date"])]
                 st.caption("最大荷重（kg）の推移（記録日ベース連続表示）")
                 st.line_chart(daily.set_index("session")["weight_kg"], height=210)
+                vol = v_df.copy()
+                vol["volume"] = vol["weight_kg"].fillna(0) * vol["reps"].fillna(0)
+                vol_daily = vol.groupby("date", as_index=False)["volume"].sum().sort_values("date").reset_index(drop=True)
+                vol_daily["session"] = [f"{i+1}回({d[5:]})" for i, d in enumerate(vol_daily["date"])]
+                st.caption("総ボリューム（重量×回数の合計）の推移")
+                st.line_chart(vol_daily.set_index("session")["volume"], height=170)
             elif v_type == "reps_only":
                 daily = (
                     v_df.groupby("date", as_index=False)["reps"]
