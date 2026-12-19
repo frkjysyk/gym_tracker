@@ -196,13 +196,12 @@ MACHINES = [
     {"name": "ディップス", "short": "ディップス", "type": "weight"},
     {"name": "レッグプレス", "short": "レッグプレス", "type": "weight"},
     {"name": "アブベンチ", "short": "アブベンチ", "type": "reps_only"},
-    {"name": "トレッドミル", "short": "トレッドミル", "type": "cardio"},
+    {"name": "トレッドミル", "short": "トレッドミル", "type": "treadmill"},
     {"name": "バイク", "short": "バイク", "type": "cardio"},
     {"name": "アダクション", "short": "アダクション", "type": "weight"},
     {"name": "アブダクション", "short": "アブダクション", "type": "weight"},
 ]
 MACHINE_NAMES = [m["name"] for m in MACHINES]
-MAINTENANCE_MACHINES = {"チェストプレス", "バイク"}  # メンテナンス中（2026-11-27時点）
 MACHINE_SHORT_MAP = {m["name"]: m["short"] for m in MACHINES}
 MACHINE_TYPE_MAP = {m["name"]: m["type"] for m in MACHINES}
 
@@ -215,6 +214,8 @@ COLUMNS = [
     "reps",
     "distance_km",
     "max_speed_kmh",
+    "incline_pct",
+    "duration_min",
 ]
 
 
@@ -229,7 +230,7 @@ def normalize_df(df: pd.DataFrame) -> pd.DataFrame:
     for col in COLUMNS:
         if col not in df.columns:
             df[col] = None
-    for col in ["weight_kg", "reps", "distance_km", "max_speed_kmh"]:
+    for col in ["weight_kg", "reps", "distance_km", "max_speed_kmh", "incline_pct", "duration_min"]:
         df[col] = pd.to_numeric(df[col], errors="coerce")
     return df[COLUMNS]
 
@@ -336,6 +337,29 @@ def get_personal_best(df: pd.DataFrame, machine: str) -> dict:
             "label": f"過去最高: {best_reps}回",
         }
 
+    elif m_type == "treadmill":
+        default = {
+            "incline": 5.0,
+            "speed": 5.0,
+            "duration": 15,
+            "label": "最高なし（初期: 傾斜5.0% / 5.0km/h / 15分）",
+        }
+        incline_series = sub["incline_pct"].dropna()
+        duration_series = sub["duration_min"].dropna()
+        speed_series = sub["max_speed_kmh"].dropna()
+        if incline_series.empty and duration_series.empty and speed_series.empty:
+            return default
+
+        best_incline = round(float(incline_series.max()), 1) if not incline_series.empty else 5.0
+        best_duration = int(duration_series.max()) if not duration_series.empty else 15
+        best_speed = round(float(speed_series.max()), 1) if not speed_series.empty else 5.0
+        return {
+            "incline": best_incline,
+            "speed": best_speed,
+            "duration": best_duration,
+            "label": f"最高傾斜: {best_incline:.1f}% ／ 最長時間: {best_duration}分",
+        }
+
     else:
         default = {
             "distance": 2.0,
@@ -369,6 +393,17 @@ def get_last_record(df, machine):
                 "label": f"前回: {int(row['weight_kg'])}kg × {int(row['reps']) if pd.notna(row['reps']) else '-'}回（{row['date']}）"}
     if m_type == "reps_only" and pd.notna(row["reps"]):
         return {"reps": int(row["reps"]), "label": f"前回: {int(row['reps'])}回（{row['date']}）"}
+    if m_type == "treadmill" and (pd.notna(row["incline_pct"]) or pd.notna(row["duration_min"]) or pd.notna(row["max_speed_kmh"])):
+        speed = round(float(row["max_speed_kmh"]), 1) if pd.notna(row["max_speed_kmh"]) else 5.0
+        if pd.notna(row["duration_min"]):
+            duration = int(row["duration_min"])
+        elif pd.notna(row["distance_km"]) and speed > 0:
+            duration = max(1, int(round(float(row["distance_km"]) / speed * 60)))
+        else:
+            duration = 15
+        incline = round(float(row["incline_pct"]), 1) if pd.notna(row["incline_pct"]) else 5.0
+        return {"incline": incline, "speed": speed, "duration": duration,
+                "label": f"前回: 傾斜{incline:.1f}% / {speed:.1f}km/h / {duration}分（{row['date']}）"}
     if m_type == "cardio" and (pd.notna(row["distance_km"]) or pd.notna(row["max_speed_kmh"])):
         return {"distance": round(float(row["distance_km"]), 2) if pd.notna(row["distance_km"]) else 2.0,
                 "speed": round(float(row["max_speed_kmh"]), 1) if pd.notna(row["max_speed_kmh"]) else 8.0,
@@ -401,8 +436,6 @@ with tab_record:
             label = f"●{m_short}" if is_selected else m_short
             if today_counts.get(m_name):
                 label += f" ✓{today_counts[m_name]}"
-            if m_name in MAINTENANCE_MACHINES:
-                label += " 🔧"
 
             with cols[j]:
                 if st.button(
@@ -484,11 +517,6 @@ with tab_record:
                             btn.style.setProperty('background-color', '#e6f2ff', 'important');
                             btn.style.setProperty('color', '#004c99', 'important');
                             btn.style.setProperty('font-weight', '800', 'important');
-                        }} else if (rawText.includes('🔧')) {{
-                            btn.style.setProperty('border', '1.5px dashed #cbd5e1', 'important');
-                            btn.style.setProperty('background-color', '#f1f5f9', 'important');
-                            btn.style.setProperty('color', '#94a3b8', 'important');
-                            btn.style.setProperty('opacity', '0.55', 'important');
                         }} else {{
                             btn.style.setProperty('border', '1.5px solid #cbd5e1', 'important');
                             btn.style.setProperty('background-color', '#ffffff', 'important');
@@ -539,8 +567,6 @@ with tab_record:
         info_parts.append(last_rec["label"])
     if today_n:
         info_parts.append(f"今日{today_n}セット済み")
-    if selected_machine in MAINTENANCE_MACHINES:
-        info_parts.append("🔧 メンテナンス中")
     st.info(" ｜ ".join(info_parts))
 
     init_src = last_rec if last_rec else pb
@@ -552,6 +578,10 @@ with tab_record:
             st.session_state["val_reps"] = init_src["reps"]
         elif m_type == "reps_only":
             st.session_state["val_reps_only"] = init_src["reps"]
+        elif m_type == "treadmill":
+            st.session_state["val_incline"] = init_src["incline"]
+            st.session_state["val_speed"] = init_src["speed"]
+            st.session_state["val_duration"] = init_src["duration"]
         else:
             st.session_state["val_dist"] = init_src["distance"]
             st.session_state["val_speed"] = init_src["speed"]
@@ -560,6 +590,8 @@ with tab_record:
     reps_val = None
     dist_val = None
     speed_val = None
+    incline_val = None
+    duration_val = None
 
     if m_type == "weight":
         st.markdown('<div class="big-step-btn">', unsafe_allow_html=True)
@@ -645,6 +677,82 @@ with tab_record:
                 st.rerun()
         reps_val = st.session_state["val_reps_only"]
 
+    elif m_type == "treadmill":
+        st.markdown('<div class="big-step-btn">', unsafe_allow_html=True)
+        ci1, ci2, ci3 = st.columns(3)
+        with ci1:
+            if st.button("− 0.5%", key="i_minus", use_container_width=True):
+                st.session_state["val_incline"] = round(max(0.0, st.session_state["val_incline"] - 0.5), 1)
+                st.rerun()
+        with ci2:
+            st.markdown(
+                f'<div class="val-box">傾斜 {st.session_state["val_incline"]:.1f}%</div>',
+                unsafe_allow_html=True,
+            )
+        with ci3:
+            if st.button("＋ 0.5%", key="i_plus", use_container_width=True):
+                st.session_state["val_incline"] = round(min(25.0, st.session_state["val_incline"] + 0.5), 1)
+                st.rerun()
+        st.markdown("</div>", unsafe_allow_html=True)
+
+        st.markdown('<div class="big-step-btn">', unsafe_allow_html=True)
+        cs1, cs2, cs3 = st.columns(3)
+        with cs1:
+            if st.button("− 0.1km/h", key="ts_minus", use_container_width=True):
+                st.session_state["val_speed"] = round(max(0.0, st.session_state["val_speed"] - 0.1), 1)
+                st.rerun()
+        with cs2:
+            st.markdown(
+                f'<div class="val-box">{st.session_state["val_speed"]:.1f} km/h</div>',
+                unsafe_allow_html=True,
+            )
+        with cs3:
+            if st.button("＋ 0.1km/h", key="ts_plus", use_container_width=True):
+                st.session_state["val_speed"] = round(min(25.0, st.session_state["val_speed"] + 0.1), 1)
+                st.rerun()
+        st.markdown("</div>", unsafe_allow_html=True)
+
+        st.markdown('<div class="big-step-btn">', unsafe_allow_html=True)
+        ct1, ct2, ct3 = st.columns(3)
+        with ct1:
+            if st.button("− 1分", key="t_minus", use_container_width=True):
+                st.session_state["val_duration"] = max(1, st.session_state["val_duration"] - 1)
+                st.rerun()
+        with ct2:
+            st.markdown(
+                f'<div class="val-box">{st.session_state["val_duration"]} 分</div>',
+                unsafe_allow_html=True,
+            )
+        with ct3:
+            if st.button("＋ 1分", key="t_plus", use_container_width=True):
+                st.session_state["val_duration"] = min(300, st.session_state["val_duration"] + 1)
+                st.rerun()
+        st.markdown("</div>", unsafe_allow_html=True)
+
+        b1, b2, b3, b4 = st.columns(4)
+        with b1:
+            if st.button("−1%", key="i_minus1", use_container_width=True):
+                st.session_state["val_incline"] = round(max(0.0, st.session_state["val_incline"] - 1.0), 1)
+                st.rerun()
+        with b2:
+            if st.button("＋1%", key="i_plus1", use_container_width=True):
+                st.session_state["val_incline"] = round(min(25.0, st.session_state["val_incline"] + 1.0), 1)
+                st.rerun()
+        with b3:
+            if st.button("−5分", key="t_minus5", use_container_width=True):
+                st.session_state["val_duration"] = max(1, st.session_state["val_duration"] - 5)
+                st.rerun()
+        with b4:
+            if st.button("＋5分", key="t_plus5", use_container_width=True):
+                st.session_state["val_duration"] = min(300, st.session_state["val_duration"] + 5)
+                st.rerun()
+
+        incline_val = st.session_state["val_incline"]
+        speed_val = st.session_state["val_speed"]
+        duration_val = st.session_state["val_duration"]
+        dist_val = round(speed_val * duration_val / 60.0, 2)
+        st.caption(f"距離換算: 約{dist_val:.2f}km")
+
     else:
         st.markdown('<div class="big-step-btn">', unsafe_allow_html=True)
         cd1, cd2, cd3 = st.columns(3)
@@ -712,6 +820,8 @@ with tab_record:
             "reps": int(reps_val) if reps_val is not None else None,
             "distance_km": float(dist_val) if dist_val is not None else None,
             "max_speed_kmh": float(speed_val) if speed_val is not None else None,
+            "incline_pct": float(incline_val) if incline_val is not None else None,
+            "duration_min": float(duration_val) if duration_val is not None else None,
         }
         df = pd.concat([df, pd.DataFrame([new_row])[COLUMNS]], ignore_index=True)
         with st.spinner("保存中..."):
@@ -771,6 +881,12 @@ with tab_record:
             elif m_t == "reps_only":
                 r_disp = int(row["reps"]) if pd.notna(row["reps"]) else 0
                 detail = f"**{r_disp}回**"
+            elif m_t == "treadmill":
+                i_txt = f"傾斜{row['incline_pct']:.1f}%" if pd.notna(row["incline_pct"]) else "傾斜-"
+                s_txt = f"{row['max_speed_kmh']:.1f}km/h" if pd.notna(row["max_speed_kmh"]) else "-"
+                t_txt = f"{int(row['duration_min'])}分" if pd.notna(row["duration_min"]) else "-"
+                d_txt = f"（{row['distance_km']:.2f}km）" if pd.notna(row["distance_km"]) else ""
+                detail = f"**{i_txt}** ／ **{s_txt}** ／ **{t_txt}**{d_txt}"
             else:
                 d_txt = f"{row['distance_km']:.2f}km" if pd.notna(row["distance_km"]) else "-"
                 s_txt = f"最高 {row['max_speed_kmh']:.1f}km/h" if pd.notna(row["max_speed_kmh"]) else "-"
@@ -833,6 +949,21 @@ with tab_history:
                 daily["session"] = [f"{i+1}回({d[5:]})" for i, d in enumerate(daily["date"])]
                 st.caption("最大回数（回）の推移（記録日ベース連続表示）")
                 st.line_chart(daily.set_index("session")["reps"], height=210)
+            elif v_type == "treadmill":
+                daily = (
+                    v_df.groupby("date", as_index=False)[["incline_pct", "duration_min", "max_speed_kmh"]]
+                    .max()
+                    .sort_values("date")
+                    .reset_index(drop=True)
+                )
+                daily["session"] = [f"{i+1}回({d[5:]})" for i, d in enumerate(daily["date"])]
+                idx_df = daily.set_index("session")
+                st.caption("傾斜（%）の推移")
+                st.line_chart(idx_df["incline_pct"], height=150)
+                st.caption("時間（分）の推移")
+                st.line_chart(idx_df["duration_min"], height=150)
+                st.caption("速度（km/h）の推移")
+                st.line_chart(idx_df["max_speed_kmh"], height=150)
             else:
                 daily = (
                     v_df.groupby("date", as_index=False)[["distance_km", "max_speed_kmh"]]
@@ -850,7 +981,7 @@ with tab_history:
         st.divider()
         st.markdown("**全履歴一覧（新しい順）**")
         display_df = df.iloc[::-1][
-            ["date", "machine", "weight_kg", "reps", "distance_km", "max_speed_kmh"]
+            ["date", "machine", "weight_kg", "reps", "distance_km", "max_speed_kmh", "incline_pct", "duration_min"]
         ].rename(
             columns={
                 "date": "日付",
@@ -859,6 +990,8 @@ with tab_history:
                 "reps": "回数",
                 "distance_km": "距離(km)",
                 "max_speed_kmh": "最高速度(km/h)",
+                "incline_pct": "傾斜(%)",
+                "duration_min": "時間(分)",
             }
         )
         st.dataframe(display_df, use_container_width=True, hide_index=True)
